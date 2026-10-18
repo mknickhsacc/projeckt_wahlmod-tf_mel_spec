@@ -22,15 +22,22 @@ seed = 42
 tf.random.set_seed(seed)
 np.random.seed(seed)
 
-#Download speach commands
-DATASET_PATH = 'data/mini_speech_commands'
+#Path to the exported mel data: DATASET_PATH/[label name]/mel_buf[number]
+DATASET_PATH = 'data/mel_data'
 data_dir = pathlib.Path(DATASET_PATH)
-if not data_dir.exists():
-  tf.keras.utils.get_file(
-      'mini_speech_commands.zip',
-      origin="http://storage.googleapis.com/download.tensorflow.org/data/mini_speech_commands.zip",
-      extract=True,
-      cache_dir='.', cache_subdir='data')
+
+#Size of one mel_buf file
+N_MELS = 40     #rows (mel filters)
+N_FRAMES = 85   #columns (mel frames)
+
+#Byte order of the floats exported by the esp32
+#ESP32 is little endian -> '<f4', use '>f4' for big endian
+FLOAT_DTYPE = np.dtype('<f4')
+
+#Memory layout of the exported file
+#True  -> float buf[N_MELS][N_FRAMES], all frames of mel filter 0 first, then filter 1, ...
+#False -> float buf[N_FRAMES][N_MELS], all filters of frame 0 first, then frame 1, ...
+FILE_IS_MEL_MAJOR = True
 
 #Build an array of all file/dirnames in data_dir
 commands = np.array(tf.io.gfile.listdir(str(data_dir)))
@@ -38,90 +45,47 @@ commands = np.array(tf.io.gfile.listdir(str(data_dir)))
 commands = commands[(commands != 'README.md') & (commands != '.DS_Store')]
 print('Commands:', commands)
 
-#Load a training dataset and a validation dataset from the dir
-train_ds, val_ds = tf.keras.utils.audio_dataset_from_directory(
-    directory=data_dir,
-    #Data gets loaded into batches
-    #While training the model gets one batch after another
-    #This way not all batches have to be stored in memory at the same time
-    batch_size=64,
-    #20% of all data is for validation
-    validation_split=0.2,
-    seed=0,
-    #Make all samples 1s long (16KHz audio)
-    #Shorter ones will be 0 padded
-    #Longer ones will be cut
-    output_sequence_length=16000,
-    #Return training and validation data sets
-    subset='both')
-
-label_names = np.array(train_ds.class_names)
+#Every directory name is a label, sorted so the label index is always the same
+label_names = np.sort(commands)
 print("label names:", label_names)
 
-#Remove unneeded channel information from the data (it's always mono)
-def squeeze(audio, labels):
-  #Remove the last axis
-  audio = tf.squeeze(audio, axis=-1)
-  return audio, labels
-train_ds = train_ds.map(squeeze, tf.data.AUTOTUNE)
-val_ds = val_ds.map(squeeze, tf.data.AUTOTUNE)
+#Read one mel_buf file and return it as array with shape (N_MELS, N_FRAMES)
+def load_mel_file(path):
+  data = np.fromfile(path, dtype=FLOAT_DTYPE)
+  if data.size != N_MELS * N_FRAMES:
+    raise ValueError(f'{path}: expected {N_MELS * N_FRAMES} floats, got {data.size}')
+  if FILE_IS_MEL_MAJOR:
+    return data.reshape(N_MELS, N_FRAMES)
+  return data.reshape(N_FRAMES, N_MELS).T
 
-#Split the validation dataset again (50/50) to get a separate test dataset
-test_ds = val_ds.shard(num_shards=2, index=0)
-val_ds = val_ds.shard(num_shards=2, index=1)
+#Load all files of all label directories, the label is the index in label_names
+all_specs = []
+all_labels = []
+for label_idx, label_name in enumerate(label_names):
+  for file in sorted((data_dir / label_name).glob('mel_buf*')):
+    all_specs.append(load_mel_file(file))
+    all_labels.append(label_idx)
 
-#Get the first batch with 64 elements
-for example_audio, example_labels in train_ds.take(1):
-  #64 elements/audio files in this batch, each with 16000 samples
-  print(example_audio.shape)
-  #64 labels in the batch, each audio file has a label
-  print(example_labels.shape)
+#Same layout as the old spectrograms: (samples, time, frequency, channels)
+#(N, 40, 85) -> (N, 85, 40) -> (N, 85, 40, 1)
+all_specs = np.stack(all_specs).astype(np.float32)
+all_specs = np.transpose(all_specs, (0, 2, 1))[..., np.newaxis]
+all_labels = np.array(all_labels, dtype=np.int32)
+print('Loaded samples:', all_specs.shape[0])
 
-##Plot the first 9 audio files with their labels
-#plt.figure(figsize=(16, 10))
-#rows = 3
-#cols = 3
-#n = rows * cols
-#for i in range(n):
-#  plt.subplot(rows, cols, i+1)
-#  audio_signal = example_audio[i]
-#  plt.plot(audio_signal)
-#  plt.title(label_names[example_labels[i]])
-#  plt.yticks(np.arange(-1.2, 1.2, 0.2))
-#  plt.ylim([-1.1, 1.1])
-##Used to actually display the plot
-##plt.show()
+#Shuffle once with a fixed seed (not per epoch), so the split is always the same
+full_ds = tf.data.Dataset.from_tensor_slices((all_specs, all_labels))
+full_ds = full_ds.shuffle(len(all_labels), seed=0, reshuffle_each_iteration=False)
 
-# Convert the waveform to a spectrogram via a STFT (short form fourier transform).
-def get_spectrogram(waveform):
-  spectrogram = tf.signal.stft(
-      waveform,
-      #Each ft window covers 255 l16 audio samples
-      #So each column in the image represents 255 audio samples
-      frame_length=255,
-      #Windows have 50% overlap (255/2=128)
-      frame_step=128)
-  #Result holds magnitude and phase as complex number
-  #We only need the magnitude
-  # Obtain the magnitude of the STFT.
-  spectrogram = tf.abs(spectrogram)
-  # Add a `channels` dimension, so that the spectrogram can be used
-  # as image-like input data with convolution layers (which expect
-  # shape (`batch_size`, `height`, `width`, `channels`).
-  spectrogram = spectrogram[..., tf.newaxis]
-  return spectrogram
-
-#Print information about the spectrogram
-label = label_names[example_labels[0]]
-waveform = example_audio[0]
-spectrogram = get_spectrogram(waveform)
-print('Label:', label)
-#16000 -> number of samples
-print('Waveform shape:', waveform.shape)
-#columns: 124 -> In 16k samples there fit 124 windows of size 255 (with a 50% overlap, so 128)
-#rows:    129 -> number of frequency bins, automatically chosen by tf.signal.stft
-print('Spectrogram shape:', spectrogram.shape)
-
+#80% training, 10% validation, 10% test
+#The split is done per sample BEFORE batching, because shard() on batched data
+#splits whole batches. With few samples there is only one batch in the
+#validation data, so the validation dataset would end up empty
+n_train = int(0.8 * len(all_labels))
+n_val = (len(all_labels) - n_train) // 2
+train_spectrogram_ds = full_ds.take(n_train).batch(64)
+val_spectrogram_ds = full_ds.skip(n_train).take(n_val).batch(64)
+test_spectrogram_ds = full_ds.skip(n_train + n_val).batch(64)
 
 ##Plot the spectrogram
 #def plot_spectrogram(spectrogram, ax):
@@ -137,26 +101,6 @@ print('Spectrogram shape:', spectrogram.shape)
 #  X = np.linspace(0, np.size(spectrogram), num=width, dtype=int)
 #  Y = range(height)
 #  ax.pcolormesh(X, Y, log_spec)
-#
-#fig, axes = plt.subplots(2, figsize=(12, 8))
-#timescale = np.arange(waveform.shape[0])
-#axes[0].plot(timescale, waveform.numpy())
-#axes[0].set_title('Waveform')
-#axes[0].set_xlim([0, 16000])
-#plot_spectrogram(spectrogram.numpy(), axes[1])
-#axes[1].set_title('Spectrogram')
-#plt.suptitle(label.title())
-##plt.show()
-##plt.savefig("waveforms.png")
-
-#Convert audio data sets to spectrogram data sets
-def make_spec_ds(ds):
-  return ds.map(
-      map_func=lambda audio,label: (get_spectrogram(audio), label),
-      num_parallel_calls=tf.data.AUTOTUNE)
-train_spectrogram_ds = make_spec_ds(train_ds)
-val_spectrogram_ds = make_spec_ds(val_ds)
-test_spectrogram_ds = make_spec_ds(test_ds)
 
 ##Display some of the converted spectrogram's
 for example_spectrograms, example_spect_labels in train_spectrogram_ds.take(1):
