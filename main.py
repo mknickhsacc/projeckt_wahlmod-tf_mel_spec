@@ -18,12 +18,14 @@ print(tf.sysconfig.get_build_info())
 matplotlib.use('QtAgg')
 
 # Set the seed value for experiment reproducibility.
-seed = 42
-tf.random.set_seed(seed)
-np.random.seed(seed)
+#seed = 42
+#tf.random.set_seed(seed)
+#np.random.seed(seed)
+
+batch_size = 6
 
 #Path to the exported mel data: DATASET_PATH/[label name]/mel_buf[number]
-DATASET_PATH = 'data/mel_data'
+DATASET_PATH = './export_tf'
 data_dir = pathlib.Path(DATASET_PATH)
 
 #Size of one mel_buf file
@@ -37,7 +39,7 @@ FLOAT_DTYPE = np.dtype('<f4')
 #Memory layout of the exported file
 #True  -> float buf[N_MELS][N_FRAMES], all frames of mel filter 0 first, then filter 1, ...
 #False -> float buf[N_FRAMES][N_MELS], all filters of frame 0 first, then frame 1, ...
-FILE_IS_MEL_MAJOR = True
+FILE_IS_MEL_MAJOR = False
 
 #Build an array of all file/dirnames in data_dir
 commands = np.array(tf.io.gfile.listdir(str(data_dir)))
@@ -77,17 +79,16 @@ print('Loaded samples:', all_specs.shape[0])
 full_ds = tf.data.Dataset.from_tensor_slices((all_specs, all_labels))
 full_ds = full_ds.shuffle(len(all_labels), seed=0, reshuffle_each_iteration=False)
 
-#80% training, 10% validation, 10% test
-#The split is done per sample BEFORE batching, because shard() on batched data
-#splits whole batches. With few samples there is only one batch in the
-#validation data, so the validation dataset would end up empty
+#80% training, 20% validation (like validation_split=0.2 before)
 n_train = int(0.8 * len(all_labels))
-n_val = (len(all_labels) - n_train) // 2
-train_spectrogram_ds = full_ds.take(n_train).batch(64)
-val_spectrogram_ds = full_ds.skip(n_train).take(n_val).batch(64)
-test_spectrogram_ds = full_ds.skip(n_train + n_val).batch(64)
+train_spectrogram_ds = full_ds.take(n_train).batch(batch_size)
+val_spectrogram_ds = full_ds.skip(n_train).batch(batch_size)
 
-##Plot the spectrogram
+#Split the validation dataset again (50/50) to get a separate test dataset
+test_spectrogram_ds = val_spectrogram_ds.shard(num_shards=2, index=0)
+val_spectrogram_ds = val_spectrogram_ds.shard(num_shards=2, index=1)
+
+###Plot the spectrogram
 #def plot_spectrogram(spectrogram, ax):
 #  if len(spectrogram.shape) > 2:
 #    assert len(spectrogram.shape) == 3
@@ -101,7 +102,7 @@ test_spectrogram_ds = full_ds.skip(n_train + n_val).batch(64)
 #  X = np.linspace(0, np.size(spectrogram), num=width, dtype=int)
 #  Y = range(height)
 #  ax.pcolormesh(X, Y, log_spec)
-
+#
 ##Display some of the converted spectrogram's
 for example_spectrograms, example_spect_labels in train_spectrogram_ds.take(1):
   break
@@ -152,9 +153,9 @@ model = models.Sequential([
     #Scale down the image, from (124, 129, 1), to (32, 32, 1) (pixel)
     #This shouldn't bee too small to not lose the meaning of the data
     #And it shouldn't be too high to not increase training time by too much
-    layers.Resizing(32, 32),
+    #layers.Resizing(20, 40),
     # Normalize.
-    norm_layer,
+    #norm_layer,
     #Actual patter detection
     #kernel = filter
     #Kernel will be a 3x3 pixel matrix sliding over the input
@@ -209,29 +210,29 @@ history = model.fit(
     #Data used for monitoring the model performance during training
     validation_data=val_spectrogram_ds,
     #Number of training cycles on the complete training data
-    epochs=10,
+    epochs=25,
     #Will stop training if performance doesn't improve
     #patience=2 waits 2 epochs before stopping the training if performance doesn't improve
-    callbacks=tf.keras.callbacks.EarlyStopping(verbose=1, patience=2),
+    callbacks=tf.keras.callbacks.EarlyStopping(verbose=1, patience=4, restore_best_weights=True),
 )
 
 
 #Plot loss and val_loss
-#metrics = history.history
-#plt.figure(figsize=(16,6))
-#plt.subplot(1,2,1)
-#plt.plot(history.epoch, metrics['loss'], metrics['val_loss'])
-#plt.legend(['loss', 'val_loss'])
-#plt.ylim([0, max(plt.ylim())])
-#plt.xlabel('Epoch')
-#plt.ylabel('Loss [CrossEntropy]')
-#plt.subplot(1,2,2)
-#plt.plot(history.epoch, 100*np.array(metrics['accuracy']), 100*np.array(metrics['val_accuracy']))
-#plt.legend(['accuracy', 'val_accuracy'])
-#plt.ylim([0, 100])
-#plt.xlabel('Epoch')
-#plt.ylabel('Accuracy [%]')
-#plt.show()
+metrics = history.history
+plt.figure(figsize=(16,6))
+plt.subplot(1,2,1)
+plt.plot(history.epoch, metrics['loss'], metrics['val_loss'])
+plt.legend(['loss', 'val_loss'])
+plt.ylim([0, max(plt.ylim())])
+plt.xlabel('Epoch')
+plt.ylabel('Loss [CrossEntropy]')
+plt.subplot(1,2,2)
+plt.plot(history.epoch, 100*np.array(metrics['accuracy']), 100*np.array(metrics['val_accuracy']))
+plt.legend(['accuracy', 'val_accuracy'])
+plt.ylim([0, 100])
+plt.xlabel('Epoch')
+plt.ylabel('Accuracy [%]')
+plt.show()
 
 #Run model on the test ds to test its performance
 print("Evaluate on test ds:")
