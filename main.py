@@ -22,7 +22,7 @@ matplotlib.use('QtAgg')
 #tf.random.set_seed(seed)
 #np.random.seed(seed)
 
-batch_size = 6
+batch_size = 9
 
 #Path to the exported mel data: DATASET_PATH/[label name]/mel_buf[number]
 DATASET_PATH = './export_tf'
@@ -89,34 +89,30 @@ test_spectrogram_ds = val_spectrogram_ds.shard(num_shards=2, index=0)
 val_spectrogram_ds = val_spectrogram_ds.shard(num_shards=2, index=1)
 
 ###Plot the spectrogram
-#def plot_spectrogram(spectrogram, ax):
-#  if len(spectrogram.shape) > 2:
-#    assert len(spectrogram.shape) == 3
-#    spectrogram = np.squeeze(spectrogram, axis=-1)
-#  # Convert the frequencies to log scale and transpose, so that the time is
-#  # represented on the x-axis (columns).
-#  # Add an epsilon to avoid taking a log of zero.
-#  log_spec = np.log(spectrogram.T + np.finfo(float).eps)
-#  height = log_spec.shape[0]
-#  width = log_spec.shape[1]
-#  X = np.linspace(0, np.size(spectrogram), num=width, dtype=int)
-#  Y = range(height)
-#  ax.pcolormesh(X, Y, log_spec)
+def plot_spectrogram(spectrogram, ax):
+  if len(spectrogram.shape) > 2:
+    assert len(spectrogram.shape) == 3
+    spectrogram = np.squeeze(spectrogram, axis=-1)
+  img = spectrogram.T          # (mel, time)
+  height, width = img.shape
+  X = np.arange(width)
+  Y = np.arange(height)
+  ax.pcolormesh(X, Y, img, shading='auto')
 #
 ##Display some of the converted spectrogram's
 for example_spectrograms, example_spect_labels in train_spectrogram_ds.take(1):
   break
-#rows = 3
-#cols = 3
-#n = rows*cols
-#fig, axes = plt.subplots(rows, cols, figsize=(16, 9))
-#for i in range(n):
-#    r = i // cols
-#    c = i % cols
-#    ax = axes[r][c]
-#    plot_spectrogram(example_spectrograms[i].numpy(), ax)
-#    ax.set_title(label_names[example_spect_labels[i].numpy()])
-#plt.show()
+rows = 3
+cols = 3
+n = rows*cols
+fig, axes = plt.subplots(rows, cols, figsize=(16, 9))
+for i in range(n):
+    r = i // cols
+    c = i % cols
+    ax = axes[r][c]
+    plot_spectrogram(example_spectrograms[i].numpy(), ax)
+    ax.set_title(label_names[example_spect_labels[i].numpy()])
+plt.show()
 
 
 #Training data needs to be shuffled because it can be in a certain order or have a bias
@@ -163,10 +159,10 @@ model = models.Sequential([
     #This is used to detect small 3x3 patterns
     #This is done with 32 individual kernels
     #So 32 kernels slide over the complete input and are training their weights independently
-    layers.Conv2D(32, 3, activation='relu'),
+    layers.Conv2D(32, 5, activation='relu'),
     #Second layer for detecting more abstract/"upper" pattern
     #This is training on the "found 3x3 patterns" of the first layer
-    layers.Conv2D(64, 3, activation='relu'),
+    layers.Conv2D(64, 5, activation='relu'),
     #Splits up its input into 2x2(default value) fields and keeps only the highest of these 4 values
     #reduces overfitting, reduces spacial size (needs less gpu resources)
     #makes network more resilient against small position shifts of patterns
