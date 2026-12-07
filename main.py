@@ -24,9 +24,9 @@ matplotlib.use('QtAgg')
 
 batch_size = 9
 
-#Path to the exported mel data: DATASET_PATH/[label name]/mel_buf[number]
-DATASET_PATH = './export_tf'
-data_dir = pathlib.Path(DATASET_PATH)
+#Path to the exported mel data: [label name]/mel_buf[number]
+data_dir_train = pathlib.Path('./export_tf')
+data_dir_val = pathlib.Path('./export_val')
 
 #Size of one mel_buf file
 N_MELS = 40     #rows (mel filters)
@@ -42,7 +42,7 @@ FLOAT_DTYPE = np.dtype('<f4')
 FILE_IS_MEL_MAJOR = False
 
 #Build an array of all file/dirnames in data_dir
-commands = np.array(tf.io.gfile.listdir(str(data_dir)))
+commands = np.array(tf.io.gfile.listdir(str(data_dir_train)))
 #Remove README/DS_Store from the array
 commands = commands[(commands != 'README.md') & (commands != '.DS_Store')]
 print('Commands:', commands)
@@ -61,28 +61,42 @@ def load_mel_file(path):
   return data.reshape(N_FRAMES, N_MELS).T
 
 #Load all files of all label directories, the label is the index in label_names
-all_specs = []
-all_labels = []
+specs_train = []
+labels_train = []
 for label_idx, label_name in enumerate(label_names):
-  for file in sorted((data_dir / label_name).glob('mel_buf*')):
-    all_specs.append(load_mel_file(file))
-    all_labels.append(label_idx)
+  for file in sorted((data_dir_train / label_name).glob('mel_buf*')):
+    specs_train.append(load_mel_file(file))
+    labels_train.append(label_idx)
+
+specs_val = []
+labels_val = []
+for label_idx, label_name in enumerate(label_names):
+  for file in sorted((data_dir_val / label_name).glob('mel_buf*')):
+    specs_val.append(load_mel_file(file))
+    labels_val.append(label_idx)
 
 #Same layout as the old spectrograms: (samples, time, frequency, channels)
 #(N, 40, 85) -> (N, 85, 40) -> (N, 85, 40, 1)
-all_specs = np.stack(all_specs).astype(np.float32)
-all_specs = np.transpose(all_specs, (0, 2, 1))[..., np.newaxis]
-all_labels = np.array(all_labels, dtype=np.int32)
-print('Loaded samples:', all_specs.shape[0])
+specs_train = np.stack(specs_train).astype(np.float32)
+specs_train = np.transpose(specs_train, (0, 2, 1))[..., np.newaxis]
+labels_train = np.array(labels_train, dtype=np.int32)
+
+specs_val = np.stack(specs_val).astype(np.float32)
+specs_val = np.transpose(specs_val, (0, 2, 1))[..., np.newaxis]
+labels_val = np.array(labels_train, dtype=np.int32)
+
+print('Loaded samples:', specs_train.shape[0])
 
 #Shuffle once with a fixed seed (not per epoch), so the split is always the same
-full_ds = tf.data.Dataset.from_tensor_slices((all_specs, all_labels))
-full_ds = full_ds.shuffle(len(all_labels), seed=0, reshuffle_each_iteration=False)
+ds_train = tf.data.Dataset.from_tensor_slices((specs_train, labels_train))
+ds_train = ds_train.shuffle(len(labels_train), seed=0, reshuffle_each_iteration=False)
 
-#80% training, 20% validation (like validation_split=0.2 before)
-n_train = int(0.8 * len(all_labels))
-train_spectrogram_ds = full_ds.take(n_train).batch(batch_size)
-val_spectrogram_ds = full_ds.skip(n_train).batch(batch_size)
+ds_val = tf.data.Dataset.from_tensor_slices((specs_train, labels_train))
+ds_val = ds_val.shuffle(len(labels_train), seed=0, reshuffle_each_iteration=False)
+
+#Make batches from the ds
+train_spectrogram_ds = ds_train.batch(batch_size)
+val_spectrogram_ds = ds_val.batch(batch_size)
 
 #Split the validation dataset again (50/50) to get a separate test dataset
 test_spectrogram_ds = val_spectrogram_ds.shard(num_shards=2, index=0)
@@ -151,7 +165,7 @@ model = models.Sequential([
     #And it shouldn't be too high to not increase training time by too much
     #layers.Resizing(20, 40),
     # Normalize.
-    #norm_layer,
+    norm_layer,
     #Actual patter detection
     #kernel = filter
     #Kernel will be a 3x3 pixel matrix sliding over the input
@@ -159,10 +173,10 @@ model = models.Sequential([
     #This is used to detect small 3x3 patterns
     #This is done with 32 individual kernels
     #So 32 kernels slide over the complete input and are training their weights independently
-    layers.Conv2D(32, 5, activation='relu'),
+    layers.Conv2D(4, 3, activation='relu'),
     #Second layer for detecting more abstract/"upper" pattern
     #This is training on the "found 3x3 patterns" of the first layer
-    layers.Conv2D(64, 5, activation='relu'),
+    layers.Conv2D(8, 3, activation='relu'),
     #Splits up its input into 2x2(default value) fields and keeps only the highest of these 4 values
     #reduces overfitting, reduces spacial size (needs less gpu resources)
     #makes network more resilient against small position shifts of patterns
@@ -206,7 +220,7 @@ history = model.fit(
     #Data used for monitoring the model performance during training
     validation_data=val_spectrogram_ds,
     #Number of training cycles on the complete training data
-    epochs=25,
+    epochs=12,
     #Will stop training if performance doesn't improve
     #patience=2 waits 2 epochs before stopping the training if performance doesn't improve
     callbacks=tf.keras.callbacks.EarlyStopping(verbose=1, patience=4, restore_best_weights=True),
@@ -252,8 +266,10 @@ model.save("./my_model.keras", True, True)
 
 
 
-
-
+#Export to tflite model
+tfl_mod = tf.lite.TFLiteConverter.from_keras_model(model).convert()
+with open("./my_model.tflite", "wb") as f:
+    f.write(tfl_mod)
 
 
 
