@@ -1,0 +1,9 @@
+.idea/
+back
+data_ex
+data
+export_tf
+export_val
+current_mel
+my_model.keras
+my_model.tflite
