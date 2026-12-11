@@ -83,7 +83,7 @@ labels_train = np.array(labels_train, dtype=np.int32)
 
 specs_val = np.stack(specs_val).astype(np.float32)
 specs_val = np.transpose(specs_val, (0, 2, 1))[..., np.newaxis]
-labels_val = np.array(labels_train, dtype=np.int32)
+labels_val = np.array(labels_val, dtype=np.int32)
 
 print('Loaded samples:', specs_train.shape[0])
 
@@ -91,7 +91,7 @@ print('Loaded samples:', specs_train.shape[0])
 ds_train = tf.data.Dataset.from_tensor_slices((specs_train, labels_train))
 ds_train = ds_train.shuffle(len(labels_train), seed=0, reshuffle_each_iteration=False)
 
-ds_val = tf.data.Dataset.from_tensor_slices((specs_train, labels_train))
+ds_val = tf.data.Dataset.from_tensor_slices((specs_val, labels_val))
 ds_val = ds_val.shuffle(len(labels_train), seed=0, reshuffle_each_iteration=False)
 
 #Make batches from the ds
@@ -220,7 +220,7 @@ history = model.fit(
     #Data used for monitoring the model performance during training
     validation_data=val_spectrogram_ds,
     #Number of training cycles on the complete training data
-    epochs=12,
+    epochs=20,
     #Will stop training if performance doesn't improve
     #patience=2 waits 2 epochs before stopping the training if performance doesn't improve
     callbacks=tf.keras.callbacks.EarlyStopping(verbose=1, patience=4, restore_best_weights=True),
